@@ -165,7 +165,7 @@ var DEFAULT_A='AKfycbyrh9jmOp6Kw6EjuAKg8CLZv6d274zaMhXT-Hfzzpt76Mxt4z6ZJDjXN0nGG
 var Q=new URLSearchParams(location.search),API='https://script.google.com/macros/s/'+(Q.get('a')||DEFAULT_A)+'/exec';
 (function(){
   /* read-only calls are retried once by themselves if the network drops (safe: they change nothing) */
-  var READS={teacherLookup:1,envelopeScanInfo:1,envelopeSearch:1,envelopeDashboard:1,envelopeDeskList:1};
+  var READS={teacherLookup:1,envelopeScanInfo:1,envelopeSearch:1,envelopeDashboard:1,envelopeDeskList:1,envelopePoll:1};
   function mk(ok,bad){return new Proxy({},{get:function(t,n){
     if(n==='withSuccessHandler')return function(f){return mk(f,bad)};
     if(n==='withFailureHandler')return function(f){return mk(ok,f)};
@@ -189,7 +189,7 @@ if(Q.get('d')==='1'&&!Q.get('e'))document.body.className='dm';
 else if(Q.get('x')==='1'&&!Q.get('e'))document.body.className='dm dk';
 var ID=Q.get('e')||'',KEY=Q.get('k')||'',A=Q.get('a')||DEFAULT_A;
 var $=function(x){return document.getElementById(x)};
-var note='',o=null,busy=false,showFix=false,showSeat=false,showUmc=false,showUndo=false,dash=null,dashT=null,dsC='',dpP='',DM=(Q.get('d')==='1'),DESK=(Q.get('x')==='1'&&!Q.get('e')),msg='',kind='',res=null,filt='all',searched=false,stale=false;
+var note='',o=null,busy=false,showFix=false,showSeat=false,showUmc=false,showUndo=false,dash=null,dashT=null,dsC='',dsTok='',dpP='',dashVer='',DM=(Q.get('d')==='1'),DESK=(Q.get('x')==='1'&&!Q.get('e')),msg='',kind='',res=null,filt='all',searched=false,stale=false;
 var emp='',empName='',empNote='',eState='',eCan=false,tchk=false;
 var S={emp:'',n:'',a:'0',m:'',tn:'',st:'',pin:'',q:'',d:'',sn:'',ss:'',sp:'',us:'',up:'',rs:'',rp:'',xs:'',xp:'',ms:'',mp:'',mq:'0',un:'',ws:'',wp:'',ds:'',dp:''};
 /* FS = this envelope page was opened from the manual search. rem = the employee code is remembered in this browser tab (never the PIN). */
@@ -289,8 +289,8 @@ function stageBox(){
   var st=o.stage;
   if(st==='done')return '<div class="box big">&#10003; All done. Award list received and verified by the Exam Office.</div>';
   if(st==='verify'){
-    var w='';
-    if(Number(o.sheets)+(Number(o.absent)||0)!==Number(o.seated))w+='<div class="warn">Returned counts do not match: '+esc(o.sheets)+' filled + '+esc(o.absent)+' absent, but '+esc(o.seated)+' seated.</div>';
+    var w='',mq0=Number(o.mcqN)||0;
+    if(Number(o.sheets)+(Number(o.absent)||0)+mq0!==Number(o.seated))w+='<div class="warn">Returned counts do not match: '+esc(o.sheets)+' filled + '+esc(o.absent)+' absent'+(mq0?' + '+mq0+' UMC':'')+', but '+esc(o.seated)+' seated.</div>';
     if(o.markedBooks!==''&&o.markedBooks!=null&&Number(o.markedBooks)!==Number(o.sheets))w+='<div class="warn">Checked books ('+esc(o.markedBooks)+') do not match filled books returned ('+esc(o.sheets)+').</div>';
     return '<div class="box"><div class="hint" style="margin:0 0 6px">Exam Office only. '+'The teacher has checked the papers, but '+'this envelope is NOT final until the award list is received.</div>'+w
       +'<label for="f_st">Your employee code</label><input id="f_st" type="text" autocomplete="off" autocapitalize="off" value="'+esc(S.st)+'">'
@@ -431,27 +431,47 @@ function barHtml(o){
   DK.forEach(function(k){b+='<span><u style="background:'+DC[k]+'"></u>'+GL[k]+' <b>'+o[k]+'</b></span>'});
   return b+'</div>'+(o.bad?'<div class="warn">'+o.bad+' with a count problem (CHECK COUNT / MISMATCH)</div>':'');
 }
-/* v12: the dashboard login also survives a refresh (this tab only; cleared by Log out, after 2 hours without a refresh, or when the tab is closed) */
+/* v13: the dashboard session stores a short-lived opaque token in sessionStorage (never the raw PIN). */
 var dashRes=false;
-function dashSave(){if(!dsC||!dpP)return;try{sessionStorage.setItem('envDash',JSON.stringify({c:dsC,p:dpP,t:Date.now()}))}catch(e){}}
+function dsAuth(){return dsTok?('TOK:'+dsTok):dpP}
+function dashSave(){if(!dsC||!dsTok)return;try{sessionStorage.setItem('envDash',JSON.stringify({c:dsC,tok:dsTok,t:Date.now()}))}catch(e){}}
 function restoreDash(){
   var sv=null;try{sv=JSON.parse(sessionStorage.getItem('envDash')||'null')}catch(e){}
-  if(!sv||!sv.c||!sv.p)return;
+  if(!sv||!sv.c||!sv.tok)return;
   if(Date.now()-(sv.t||0)>7200000){try{sessionStorage.removeItem('envDash')}catch(e2){}return}
-  dsC=sv.c;dpP=sv.p;dashRes=true;render();loadDash('');
+  dsC=sv.c;dsTok=sv.tok;dashRes=true;render();loadDash('');
 }
 function loadDash(d,quiet){
-  if(busy&&!quiet)return;if(!quiet)setBusy(true);
-  google.script.run.withSuccessHandler(function(r){busy=false;dashRes=false;dash=r;msg='';kind='';dashSave();
+  if(busy&&!quiet)return;
+  if(quiet&&dash&&dashVer&&!d){
+    google.script.run.withSuccessHandler(function(r){
+      if(!dash)return;
+      if(!r||!r.changed){if(r&&r.at){dash.at=r.at;var s=$('dashAt');if(s)s.textContent=r.at}return}
+      dash=r.data;dashVer=r.ver||(r.data&&r.data.ver)||'';msg='';kind='';dashSave();render();
+    }).withFailureHandler(function(){}).envelopePoll(dsC,dsAuth(),'dash',dashVer,dash.date||'');
+    return;
+  }
+  if(!quiet)setBusy(true);
+  google.script.run.withSuccessHandler(function(r){busy=false;dashRes=false;dash=r;dashVer=(r&&r.ver)||'';msg='';kind='';dashSave();
       if(!dashT)dashT=setInterval(function(){if(dash&&!busy&&!document.hidden)loadDash('',true)},20000);render()})
-    .withFailureHandler(function(e){if(quiet)return;busy=false;dashRes=false;var em=(e&&e.message)||String(e);if(!dash){dsC='';dpP='';if(/Wrong employee code|Too many/.test(em)){try{sessionStorage.removeItem('envDash')}catch(x){}}}msg='Error: '+em;kind='err';render()}).envelopeDashboard(dsC,dpP,d||(dash&&dash.date)||'');
+    .withFailureHandler(function(e){if(quiet)return;busy=false;dashRes=false;var em=(e&&e.message)||String(e);if(!dash||/Wrong employee code|Too many/.test(em)){dash=null;dsC='';dsTok='';dpP='';dashVer='';clearInterval(dashT);dashT=null;try{sessionStorage.removeItem('envDash')}catch(x){}}msg='Error: '+em;kind='err';render()}).envelopeDashboard(dsC,dsAuth(),d||(dash&&dash.date)||'');
 }
 function dashLogin(){
   if(busy)return;grab();
-  if(!S.ds.trim()||!S.dp.trim()){msg='Enter your employee code and PIN.';kind='err';render();return}
-  dsC=S.ds.trim();dpP=S.dp;S.dp='';loadDash('');
+  var code=S.ds.trim(),pin=S.dp;
+  if(!code||!pin.trim()){msg='Enter your employee code and PIN.';kind='err';render();return}
+  S.dp='';setBusy(true);
+  google.script.run.withSuccessHandler(function(r){
+    busy=false;
+    if(r&&r.ok){dsC=r.code||code;dsTok=r.tok;dpP='';dashSave();loadDash('');return}
+    msg=(r&&r.msg)||'Wrong employee code or PIN.';kind='err';render();
+  }).withFailureHandler(function(e){
+    var em=(e&&e.message)||String(e);
+    if(/Unknown request/.test(em)){busy=false;dsC=code;dsTok='';dpP=pin;loadDash('');return}
+    busy=false;msg='Error: '+em;kind='err';render();
+  }).envelopeStaffLogin(code,pin);
 }
-function dashOut(){clearInterval(dashT);dashT=null;dash=null;dashRes=false;dsC='';dpP='';S.dp='';msg='';kind='';try{sessionStorage.removeItem('envDash')}catch(e){}render()}
+function dashOut(){clearInterval(dashT);dashT=null;dash=null;dashRes=false;dsC='';dsTok='';dpP='';dashVer='';S.dp='';msg='';kind='';try{sessionStorage.removeItem('envDash')}catch(e){}render()}
 function pct(a,b){return b?Math.round(a*100/b):0}
 function ringSvg(p){var r=44,c=2*Math.PI*r;return '<svg width="112" height="112" viewBox="0 0 112 112" role="img" aria-label="'+p+' percent verified"><circle cx="56" cy="56" r="'+r+'" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="11"/><circle cx="56" cy="56" r="'+r+'" fill="none" stroke="#8fe3b5" stroke-width="11" stroke-linecap="round" stroke-dasharray="'+(c*p/100)+' '+c+'" transform="rotate(-90 56 56)"/><text x="56" y="63" text-anchor="middle" font-size="24" font-weight="700" fill="#fff">'+p+'%</text></svg>'}
 function dashScreen(){
@@ -473,7 +493,7 @@ function dashHtml(){
   var t=dash.totals,c=dash.cycle,p=pct(t.done,t.total);
   var recv=t.total-t.todo,retd=t.ret+t.chk+t.done,chkd=t.chk+t.done;
   var absP=t.seatedRet?(t.absent*100/t.seatedRet).toFixed(1):'0.0';
-  var h='<h2>Executive Dashboard</h2><div class="sub">'+esc(dash.label)+' &middot; updated '+esc(dash.at)+' &middot; refreshes every 20 s</div>';
+  var h='<h2>Executive Dashboard</h2><div class="sub">'+esc(dash.label)+' &middot; updated <span id="dashAt">'+esc(dash.at)+'</span> &middot; refreshes every 20 s</div>';
   h+='<label for="f_dd">Exam date</label><select id="f_dd" onchange="loadDash(this.value)">';
   dash.dates.forEach(function(x){h+='<option value="'+esc(x.dk)+'"'+(x.dk===dash.date?' selected':'')+'>'+esc(x.label)+'</option>'});
   h+='</select>';
@@ -498,43 +518,67 @@ function dashHtml(){
   return h+'</div>';
 }
 /* ---- Exam Office Receiving Desk (?x=1): log in once, receive everything that was returned in one go ---- */
-/* v12: the login survives a page refresh (this browser tab only; cleared by Log out, 10 minutes without use, or closing the tab) */
-var desk=null,xC='',xP='',dsel={},vsel={},dtab='ok',dfil='',dq='',dsort='old',tch=[],deskT=null,deskIdle=null,deskRes=false,lastSlot='',lastBody='';
+/* v13: the session stores only a short-lived opaque token in sessionStorage (never the raw PIN). */
+var desk=null,xC='',xTok='',xP='',deskVer='',dsel={},vsel={},dtab='ok',dfil='',dq='',dsort='old',tch=[],deskT=null,deskIdle=null,deskRes=false,lastSlot='',lastBody='';
 var DESK_IDLE=600000;
-function deskSave(){if(!xC||!xP)return;try{sessionStorage.setItem('envDesk',JSON.stringify({c:xC,p:xP,t:Date.now(),tab:dtab,q:dq,f:dfil,s:dsort}))}catch(e){}}
+function xAuth(){return xTok?('TOK:'+xTok):xP}
+function deskSave(){if(!xC||!xTok)return;try{sessionStorage.setItem('envDesk',JSON.stringify({c:xC,tok:xTok,t:Date.now(),tab:dtab,q:dq,f:dfil,s:dsort}))}catch(e){}}
 function deskTouch(){clearTimeout(deskIdle);deskIdle=setTimeout(function(){deskOut('Logged out after 10 minutes without use.')},DESK_IDLE);deskSave()}
-function deskOut(m){clearInterval(deskT);deskT=null;clearTimeout(deskIdle);desk=null;deskRes=false;xC='';xP='';dsel={};vsel={};dtab='ok';dfil='';dq='';dsort='old';S.xp='';lastSlot='';lastBody='';
+function deskOut(m){clearInterval(deskT);deskT=null;clearTimeout(deskIdle);desk=null;deskRes=false;xC='';xTok='';xP='';deskVer='';dsel={};vsel={};dtab='ok';dfil='';dq='';dsort='old';S.xp='';lastSlot='';lastBody='';
   try{sessionStorage.removeItem('envDesk')}catch(e){}
   msg=m||'';kind=m?'err':'';render()}
 function deskLogin(){
   if(busy)return;grab();
-  if(!S.xs.trim()||!S.xp.trim()){msg='Enter your Exam Office employee code and PIN.';kind='err';render();return}
-  xC=S.xs.trim();xP=S.xp;S.xp='';loadDesk(false,true);
+  var code=S.xs.trim(),pin=S.xp;
+  if(!code||!pin.trim()){msg='Enter your Exam Office employee code and PIN.';kind='err';render();return}
+  S.xp='';setBusy(true);
+  google.script.run.withSuccessHandler(function(r){
+    busy=false;
+    if(r&&r.ok){xC=r.code||code;xTok=r.tok;xP='';deskSave();loadDesk(false,true);return}
+    msg=(r&&r.msg)||'Wrong employee code or PIN.';kind='err';render();
+  }).withFailureHandler(function(e){
+    var em=(e&&e.message)||String(e);
+    if(/Unknown request/.test(em)){busy=false;xC=code;xTok='';xP=pin;loadDesk(false,true);return}
+    busy=false;msg='Error: '+em;kind='err';render();
+  }).envelopeStaffLogin(code,pin);
 }
 function restoreDesk(){
   var sv=null;try{sv=JSON.parse(sessionStorage.getItem('envDesk')||'null')}catch(e){}
-  if(!sv||!sv.c||!sv.p)return;
+  if(!sv||!sv.c||!sv.tok)return;
   if(Date.now()-(sv.t||0)>=DESK_IDLE){try{sessionStorage.removeItem('envDesk')}catch(e2){}msg='Logged out after 10 minutes without use.';kind='err';render();return}
-  xC=sv.c;xP=sv.p;dtab=sv.tab==='chk'?'chk':'ok';dq=sv.q||'';dfil=sv.f||'';dsort=sv.s||'old';
+  xC=sv.c;xTok=sv.tok;dtab=sv.tab==='chk'?'chk':'ok';dq=sv.q||'';dfil=sv.f||'';dsort=sv.s||'old';
   deskRes=true;render();loadDesk(false,false);   /* nothing is ticked after a refresh */
 }
+function applyDeskData(r,first,quiet){
+  deskRes=false;desk=r;deskVer=(r&&r.ver)||'';
+  if(first){msg='';kind='';dsel={}}
+  else Object.keys(dsel).forEach(function(id){if(!r.items.some(function(x){return x.id===id}))delete dsel[id]});
+  Object.keys(vsel).forEach(function(id){if(!(r.chk||[]).some(function(x){return x.id===id}))delete vsel[id]});
+  if(!deskT)deskT=setInterval(function(){if(desk&&!busy&&!document.hidden)loadDesk(true)},15000);
+  if(quiet&&$('dbody'))renderDeskBody();else render();
+}
 function loadDesk(quiet,first){
-  if(quiet&&busy)return;if(!quiet)setBusy(true);
+  if(quiet&&busy)return;
+  if(quiet&&desk&&deskVer){
+    google.script.run.withSuccessHandler(function(r){
+      if(!desk||busy)return;
+      if(!r||!r.changed){if(r&&r.at){desk.at=r.at;var t=$('dat');if(t)t.textContent='updated '+r.at}return}
+      applyDeskData(r.data,false,true);
+    }).withFailureHandler(function(){var t=$('dat');if(t)t.textContent='could not update, retrying'})
+      .envelopePoll(xC,xAuth(),'desk',deskVer,'');
+    return;
+  }
+  if(!quiet)setBusy(true);
   google.script.run.withSuccessHandler(function(r){
     if(!quiet){busy=false;deskTouch()}
-    deskRes=false;desk=r;
-    if(first){msg='';kind='';dsel={}}   /* nothing is ticked for the receiver: tick the envelopes you hold, or use Select all shown */
-    else Object.keys(dsel).forEach(function(id){if(!r.items.some(function(x){return x.id===id}))delete dsel[id]});
-    Object.keys(vsel).forEach(function(id){if(!(r.chk||[]).some(function(x){return x.id===id}))delete vsel[id]});
-    if(!deskT)deskT=setInterval(function(){if(desk&&!busy&&!document.hidden)loadDesk(true)},10000);
-    if(quiet&&$('dbody'))renderDeskBody();else render();   /* the 20 s refresh only redraws the list, so typing in the search box is never interrupted */
+    applyDeskData(r,first,quiet);
   }).withFailureHandler(function(e){
     var em=(e&&e.message)||String(e);
     if(quiet){var t=$('dat');if(t)t.textContent='could not update, retrying';return}
     busy=false;deskRes=false;
-    if(!desk){xC='';xP='';if(/Wrong employee code|Too many/.test(em)){try{sessionStorage.removeItem('envDesk')}catch(x){}}}
+    if(!desk||/Wrong employee code|Too many/.test(em)){xC='';xTok='';xP='';deskVer='';clearInterval(deskT);deskT=null;try{sessionStorage.removeItem('envDesk')}catch(x){}}
     msg='Error: '+em;kind='err';render();
-  }).envelopeDeskList(xC,xP);
+  }).envelopeDeskList(xC,xAuth());
 }
 function refreshNow(){if(busy||!desk)return;var t=$('dat');if(t)t.textContent='updating...';deskTouch();loadDesk(true)}
 function curList(){return dtab==='chk'?(desk.chk||[]):desk.items}
@@ -628,7 +672,7 @@ function deskScreen(){
     +'<button id="go" onclick="deskLogin()">Open receiving desk</button></div>';
   fixFil();
   lastSlot=deskSlotHtml();lastBody=deskBodyHtml();
-  h+='<h2>Receiving Desk</h2><div class="sub">Logged in as '+esc(xC)+' &middot; <span id="dat">updated '+esc(desk.at)+'</span> &middot; refreshes every 10 s &middot; <a href="#" onclick="refreshNow();return false" style="color:var(--g);font-weight:600">Refresh now</a></div>';
+  h+='<h2>Receiving Desk</h2><div class="sub">Logged in as '+esc(xC)+' &middot; <span id="dat">updated '+esc(desk.at)+'</span> &middot; refreshes every 15 s &middot; <a href="#" onclick="refreshNow();return false" style="color:var(--g);font-weight:600">Refresh now</a></div>';
   h+='<div id="dtabs">'+deskTabsHtml()+'</div>';
   h+='<div class="box"><div class="dtool"><div><label for="f_dq" style="margin-top:0">Search by teacher employee code, name, course, room</label>'
     +'<input id="f_dq" type="search" autocomplete="off" autocapitalize="off" placeholder="e.g. 111335, Arooba, CS-101, I-101" value="'+esc(dq)+'" oninput="setDq(this.value)"></div>'
@@ -673,7 +717,7 @@ function deskVerify(){
         }).withFailureHandler(function(e){
           if(tries<2&&/Could not reach|took too long/.test((e&&e.message)||'')){tries++;setTimeout(send,1500);return}
           fails.push(x.code+' Room '+x.room+' ('+((e&&e.message)||'error')+')');seen++;prog(base+seen);cb();
-        }).envelopeScanAction(id,'verify',{emp:'',filled:'',absent:'',marked:'',staff:xC,pin:xP},x.k);
+        }).envelopeScanAction(id,'verify',{emp:'',filled:'',absent:'',marked:'',staff:xC,pin:xAuth()},x.k);
       })();
     }
     pool(rest.slice(0,1),1,one,function(){},function(){
@@ -681,7 +725,7 @@ function deskVerify(){
       pool(rest.slice(1),3,one,function(){},finish);
     });
   }
-  bulkRun('envelopeBulkVerify',ids,function(id){return items[id].k},[xC,xP],function(r){
+  bulkRun('envelopeBulkVerify',ids,function(id){return items[id].k},[xC,xAuth()],function(r){
     if(r.ok){done++;delete vsel[r.id]}else fails.push(lab(r.id)+' ('+(r.msg||'error')+')');
   },function(m){if(/Wrong employee code or PIN|Too many wrong/.test(m||''))stop=true;fails.push(m);finish()},finish,prog,legacy);
 }
@@ -717,7 +761,7 @@ function deskDecide(dc){
         }).withFailureHandler(function(e){
           if(tries<2&&/Could not reach|took too long/.test((e&&e.message)||'')){tries++;setTimeout(send,1500);return}
           fails.push(x.code+' Room '+x.room+' ('+((e&&e.message)||'error')+')');seen++;prog(base+seen);cb();
-        }).envelopeDecideReturn(id,x.k,xC,xP,dc);
+        }).envelopeDecideReturn(id,x.k,xC,xAuth(),dc);
       })();
     }
     /* the first envelope alone proves the PIN; only then the rest run 3 at a time */
@@ -726,7 +770,7 @@ function deskDecide(dc){
       pool(rest.slice(1),3,one,function(){},finish);
     });
   }
-  bulkRun('envelopeBulkDecide',ids,function(id){return items[id].k},[xC,xP,dc],function(r){
+  bulkRun('envelopeBulkDecide',ids,function(id){return items[id].k},[xC,xAuth(),dc],function(r){
     if(r.ok){done++;delete dsel[r.id]}else fails.push(lab(r.id)+' ('+(r.msg||'error')+')');
   },function(m){if(/Wrong employee code or PIN|Too many wrong/.test(m||''))stop=true;fails.push(m);finish()},finish,prog,legacy);
 }
